@@ -1,0 +1,34 @@
+{
+    "author": "MakeAwesomeHappen",
+    "dependencies": {},
+    "keywords": [
+        "pebble-app"
+    ],
+    "name": "watchface-tutorial",
+    "pebble": {
+        "capabilities": [
+            "configurable"
+        ],
+        "displayName": "Tutorial Watchface",
+        "enableMultiJS": true,
+        "manifestVersion": 2,
+        "messageKeys": [
+            "BackgroundColor",
+            "ForegroundColor"
+        ],
+        "projectType": "native",
+        "resources": {
+            "media": []
+        },
+        "sdkVersion": "3",
+        "targetPlatforms": [
+            "gabbro"
+        ],
+        "usesPermissions": [],
+        "uuid": "c7efa08e-5fbc-4920-80b3-cae009902b7e",
+        "watchapp": {
+            "watchface": true
+        }
+    },
+    "version": "1.0.0"
+}
