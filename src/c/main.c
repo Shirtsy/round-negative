@@ -9,33 +9,54 @@
 #define GAP_Y         0
 #define CORNER_RADIUS 0 // Try 3 or 4 for softer blocks
 
+// Animation tuning
+#define ANIM_DURATION_MS 500
+
 // Persistent storage key
-#define SETTINGS_KEY  1
+#define SETTINGS_KEY     1
 
 typedef struct ClaySettings {
   GColor BackgroundColor;
   GColor ForegroundColor;
 } ClaySettings;
 
+typedef struct BlockRect {
+  int8_t x;
+  int8_t y;
+  int8_t w;
+  int8_t h;
+} BlockRect;
+
 static ClaySettings s_settings;
 static Window *s_main_window;
 static Layer *s_canvas_layer;
-static int s_hours = 0;
-static int s_minutes = 0;
 
-// Thickened 5x5 bitmasks (1 = background stroke, 0 = foreground negative space)
-static const uint8_t DIGITS[10][DIGIT_ROWS] = {
-  { 0b11111, 0b11011, 0b11011, 0b11011, 0b11111 }, // 0
-  { 0b01110, 0b01110, 0b01110, 0b01110, 0b01110 }, // 1
-  { 0b11111, 0b00011, 0b11111, 0b11000, 0b11111 }, // 2
-  { 0b11111, 0b00011, 0b11111, 0b00011, 0b11111 }, // 3
-  { 0b11011, 0b11011, 0b11111, 0b00011, 0b00011 }, // 4
-  { 0b11111, 0b11000, 0b11111, 0b00011, 0b11111 }, // 5
-  { 0b11111, 0b11000, 0b11111, 0b11011, 0b11111 }, // 6
-  { 0b11111, 0b11111, 0b00011, 0b00011, 0b00011 }, // 7
-  { 0b11111, 0b11011, 0b11111, 0b11011, 0b11111 }, // 8
-  { 0b11111, 0b11011, 0b11111, 0b00011, 0b11111 }  // 9
+// Track previous and current digits [H1, H2, M1, M2]
+static int s_prev_digits[4] = { 0, 0, 0, 0 };
+static int s_curr_digits[4] = { 0, 0, 0, 0 };
+static bool s_initialized = false;
+
+static Animation *s_anim = NULL;
+static AnimationProgress s_anim_progress = ANIMATION_NORMALIZED_MAX;
+
+// Exact 2-rectangle negative space for each thickened 5x5 digit (in grid units)
+// Single-block digits (0 and 7) duplicate their block so they split/merge cleanly
+static const BlockRect DIGIT_BLOCKS[10][2] = {
+  { { 2, 1, 1, 3 }, { 2, 1, 1, 3 } }, // 0
+  { { 0, 0, 1, 5 }, { 4, 0, 1, 5 } }, // 1
+  { { 0, 1, 3, 1 }, { 2, 3, 3, 1 } }, // 2
+  { { 0, 1, 3, 1 }, { 0, 3, 3, 1 } }, // 3
+  { { 2, 0, 1, 2 }, { 0, 3, 3, 2 } }, // 4
+  { { 2, 1, 3, 1 }, { 0, 3, 3, 1 } }, // 5
+  { { 2, 1, 3, 1 }, { 2, 3, 1, 1 } }, // 6
+  { { 0, 2, 3, 3 }, { 0, 2, 3, 3 } }, // 7
+  { { 2, 1, 1, 1 }, { 2, 3, 1, 1 } }, // 8
+  { { 2, 1, 1, 1 }, { 0, 3, 3, 1 } }  // 9
 };
+
+static int lerp_int(int a, int b, int32_t t) {
+  return a + (int)(((int32_t)(b - a) * t) / ANIMATION_NORMALIZED_MAX);
+}
 
 static void prv_default_settings(void) {
   s_settings.BackgroundColor = GColorBlack;
@@ -71,25 +92,65 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   prv_save_settings();
 }
 
-static void draw_negative_digit(GContext *ctx, int digit, int origin_x, int origin_y) {
-  if (digit < 0 || digit > 9) return;
+static void anim_update(Animation *anim, const AnimationProgress progress) {
+  s_anim_progress = progress;
+  if (s_canvas_layer) {
+    layer_mark_dirty(s_canvas_layer);
+  }
+}
 
-  for (int row = 0; row < DIGIT_ROWS; row++) {
-    uint8_t row_bits = DIGITS[digit][row];
-    for (int col = 0; col < DIGIT_COLS; col++) {
-      bool is_stroke = (row_bits >> (DIGIT_COLS - 1 - col)) & 1;
-
-      if (!is_stroke) {
-        GRect cell = GRect(
-          origin_x + col * CELL_SIZE,
-          origin_y + row * CELL_SIZE,
-          CELL_SIZE,
-          CELL_SIZE
-        );
-        graphics_fill_rect(ctx, cell, CORNER_RADIUS,
-                           CORNER_RADIUS > 0 ? GCornersAll : GCornerNone);
-      }
+static void anim_stopped(Animation *anim, bool finished, void *context) {
+  if (finished) {
+    s_anim_progress = ANIMATION_NORMALIZED_MAX;
+    for (int i = 0; i < 4; i++) {
+      s_prev_digits[i] = s_curr_digits[i];
     }
+    if (s_canvas_layer) {
+      layer_mark_dirty(s_canvas_layer);
+    }
+  }
+  animation_destroy(anim);
+  if (s_anim == anim) {
+    s_anim = NULL;
+  }
+}
+
+static const AnimationImplementation s_anim_impl = {
+  .update = anim_update
+};
+
+static void start_morph_animation(void) {
+  if (s_anim) {
+    animation_unschedule(s_anim);
+  }
+
+  s_anim_progress = 0;
+  s_anim = animation_create();
+  animation_set_duration(s_anim, ANIM_DURATION_MS);
+  animation_set_curve(s_anim, AnimationCurveEaseInOut);
+  animation_set_implementation(s_anim, &s_anim_impl);
+  animation_set_handlers(s_anim, (AnimationHandlers) {
+    .stopped = anim_stopped
+  }, NULL);
+  animation_schedule(s_anim);
+}
+
+static void draw_morphing_digit(GContext *ctx, int from_digit, int to_digit,
+                                int origin_x, int origin_y,
+                                int32_t prog_x, int32_t prog_y) {
+  if (from_digit < 0 || from_digit > 9 || to_digit < 0 || to_digit > 9) return;
+
+  for (int b = 0; b < 2; b++) {
+    BlockRect a = DIGIT_BLOCKS[from_digit][b];
+    BlockRect d = DIGIT_BLOCKS[to_digit][b];
+
+    int x = origin_x + lerp_int(a.x * CELL_SIZE, d.x * CELL_SIZE, prog_x);
+    int w = lerp_int(a.w * CELL_SIZE, d.w * CELL_SIZE, prog_x);
+    int y = origin_y + lerp_int(a.y * CELL_SIZE, d.y * CELL_SIZE, prog_y);
+    int h = lerp_int(a.h * CELL_SIZE, d.h * CELL_SIZE, prog_y);
+
+    graphics_fill_rect(ctx, GRect(x, y, w, h), CORNER_RADIUS,
+                       CORNER_RADIUS > 0 ? GCornersAll : GCornerNone);
   }
 }
 
@@ -109,28 +170,69 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   const int start_x = bounds.origin.x + (bounds.size.w - total_w) / 2;
   const int start_y = bounds.origin.y + (bounds.size.h - total_h) / 2;
 
-  // Draw negative space in foreground color
+  // Split animation into horizontal phase (0-50%) then vertical phase (50-100%)
+  const int32_t half = ANIMATION_NORMALIZED_MAX / 2;
+  int32_t prog_x = (s_anim_progress <= half)
+    ? (int32_t)s_anim_progress * 2
+    : ANIMATION_NORMALIZED_MAX;
+  int32_t prog_y = (s_anim_progress <= half)
+    ? 0
+    : (int32_t)(s_anim_progress - half) * 2;
+
+  const int origins[4][2] = {
+    { start_x,                   start_y },
+    { start_x + digit_w + GAP_X, start_y },
+    { start_x,                   start_y + digit_h + GAP_Y },
+    { start_x + digit_w + GAP_X, start_y + digit_h + GAP_Y }
+  };
+
   graphics_context_set_fill_color(ctx, s_settings.ForegroundColor);
 
-  // Top row: Hours
-  draw_negative_digit(ctx, s_hours / 10, start_x, start_y);
-  draw_negative_digit(ctx, s_hours % 10, start_x + digit_w + GAP_X, start_y);
-
-  // Bottom row: Minutes
-  draw_negative_digit(ctx, s_minutes / 10, start_x, start_y + digit_h + GAP_Y);
-  draw_negative_digit(ctx, s_minutes % 10, start_x + digit_w + GAP_X, start_y + digit_h + GAP_Y);
+  for (int i = 0; i < 4; i++) {
+    draw_morphing_digit(ctx, s_prev_digits[i], s_curr_digits[i],
+                        origins[i][0], origins[i][1], prog_x, prog_y);
+  }
 }
 
 static void update_time(struct tm *tick_time) {
-  s_hours = tick_time->tm_hour;
+  int hours = tick_time->tm_hour;
   if (!clock_is_24h_style()) {
-    s_hours %= 12;
-    if (s_hours == 0) s_hours = 12;
+    hours %= 12;
+    if (hours == 0) hours = 12;
   }
-  s_minutes = tick_time->tm_min;
+  int minutes = tick_time->tm_min;
 
-  if (s_canvas_layer) {
-    layer_mark_dirty(s_canvas_layer);
+  int next_digits[4] = {
+    hours / 10,
+    hours % 10,
+    minutes / 10,
+    minutes % 10
+  };
+
+  if (!s_initialized) {
+    for (int i = 0; i < 4; i++) {
+      s_prev_digits[i] = next_digits[i];
+      s_curr_digits[i] = next_digits[i];
+    }
+    s_initialized = true;
+    s_anim_progress = ANIMATION_NORMALIZED_MAX;
+    if (s_canvas_layer) {
+      layer_mark_dirty(s_canvas_layer);
+    }
+    return;
+  }
+
+  bool changed = false;
+  for (int i = 0; i < 4; i++) {
+    if (s_curr_digits[i] != next_digits[i]) {
+      s_prev_digits[i] = s_curr_digits[i];
+      s_curr_digits[i] = next_digits[i];
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    start_morph_animation();
   }
 }
 
@@ -172,6 +274,9 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  if (s_anim) {
+    animation_unschedule(s_anim);
+  }
   tick_timer_service_unsubscribe();
   window_destroy(s_main_window);
 }
