@@ -1,20 +1,22 @@
 {
-    "author": "MakeAwesomeHappen",
+    "author": "Shirtsy",
     "dependencies": {},
     "keywords": [
         "pebble-app"
     ],
-    "name": "watchface-tutorial",
+    "name": "negative-round",
     "pebble": {
         "capabilities": [
             "configurable"
         ],
-        "displayName": "Tutorial Watchface",
+        "displayName": "Negative Round",
         "enableMultiJS": true,
         "manifestVersion": 2,
         "messageKeys": [
             "BackgroundColor",
-            "ForegroundColor"
+            "ForegroundColor",
+            "AnimEnabled",
+            "AnimDuration"
         ],
         "projectType": "native",
         "resources": {
@@ -30,5 +32,5 @@
             "watchface": true
         }
     },
-    "version": "1.0.0"
+    "version": "1.1.1"
 }

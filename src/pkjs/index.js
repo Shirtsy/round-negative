@@ -5,6 +5,8 @@ function hexToInt(hex) {
 Pebble.addEventListener('showConfiguration', function() {
   var bg = (localStorage.getItem('bg') || '#000000').toUpperCase();
   var fg = (localStorage.getItem('fg') || '#FFFFFF').toUpperCase();
+  var animEnabled = localStorage.getItem('animEnabled') !== 'false';
+  var animDuration = parseInt(localStorage.getItem('animDuration') || '500', 10);
 
   var html =
     '<!DOCTYPE html><html><head>' +
@@ -22,6 +24,11 @@ Pebble.addEventListener('showConfiguration', function() {
       '.grid{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-bottom:20px}' +
       '.swatch{aspect-ratio:1;border-radius:4px;border:2px solid transparent;cursor:pointer}' +
       '.swatch.sel{border-color:#ff4700;transform:scale(1.1)}' +
+      '.panel{background:#242424;border-radius:6px;padding:12px 14px;margin-bottom:20px}' +
+      '.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:14px}' +
+      '.row.disabled{opacity:0.4;pointer-events:none}' +
+      'input[type=checkbox]{width:20px;height:20px;accent-color:#ff4700;cursor:pointer}' +
+      'input[type=range]{width:100%;margin-top:8px;accent-color:#ff4700}' +
       'button{width:100%;padding:14px;font-size:16px;font-weight:bold;background:#ff4700;color:#fff;border:none;border-radius:6px;cursor:pointer}' +
     '</style></head><body>' +
     '<h2>Negative Watchface</h2>' +
@@ -31,13 +38,25 @@ Pebble.addEventListener('showConfiguration', function() {
     '</div>' +
     '<div class="preview-wrap"><div id="prev" class="preview"></div></div>' +
     '<div id="grid" class="grid"></div>' +
+    '<div class="panel">' +
+      '<div class="row">' +
+        '<label for="anim-en">Animate Transitions</label>' +
+        '<input id="anim-en" type="checkbox"' + (animEnabled ? ' checked' : '') + '>' +
+      '</div>' +
+      '<div id="dur-wrap" class="row" style="flex-direction:column;align-items:stretch">' +
+        '<div style="display:flex;justify-content:space-between">' +
+          '<label for="anim-dur">Animation Duration</label>' +
+          '<span id="dur-val">' + animDuration + ' ms</span>' +
+        '</div>' +
+        '<input id="anim-dur" type="range" min="150" max="1000" step="50" value="' + animDuration + '">' +
+      '</div>' +
+    '</div>' +
     '<button id="save">Save Settings</button>' +
     '<script>' +
       'var state={bg:"' + bg + '",fg:"' + fg + '",active:"bg"};' +
       'var steps=["00","55","AA","FF"];' +
       'var colors=[];' +
       'for(var r=0;r<4;r++)for(var g=0;g<4;g++)for(var b=0;b<4;b++)colors.push("#"+steps[r]+steps[g]+steps[b]);' +
-      // Preview digit "8" (1 = bg stroke, 0 = fg negative space)
       'var mask=[1,1,1,1,1, 1,1,0,1,1, 1,1,1,1,1, 1,1,0,1,1, 1,1,1,1,1];' +
       'var prev=document.getElementById("prev");' +
       'var cells=mask.map(function(){var d=document.createElement("div");prev.appendChild(d);return d;});' +
@@ -48,6 +67,16 @@ Pebble.addEventListener('showConfiguration', function() {
         's.onclick=function(){state[state.active]=c;render();};' +
         'grid.appendChild(s);return {el:s,c:c};' +
       '});' +
+      'var animEn=document.getElementById("anim-en");' +
+      'var animDur=document.getElementById("anim-dur");' +
+      'var durVal=document.getElementById("dur-val");' +
+      'var durWrap=document.getElementById("dur-wrap");' +
+      'function renderAnim(){' +
+        'durVal.textContent=animDur.value+" ms";' +
+        'durWrap.className="row"+(animEn.checked?"":" disabled");' +
+      '}' +
+      'animEn.onchange=renderAnim;' +
+      'animDur.oninput=renderAnim;' +
       'function render(){' +
         'document.getElementById("t-bg").className="tab"+(state.active==="bg"?" active":"");' +
         'document.getElementById("t-fg").className="tab"+(state.active==="fg"?" active":"");' +
@@ -61,9 +90,10 @@ Pebble.addEventListener('showConfiguration', function() {
       'document.getElementById("t-bg").onclick=function(){state.active="bg";render();};' +
       'document.getElementById("t-fg").onclick=function(){state.active="fg";render();};' +
       'document.getElementById("save").onclick=function(){' +
-        'document.location="pebblejs://close#"+encodeURIComponent(JSON.stringify({bg:state.bg,fg:state.fg}));' +
+        'var payload={bg:state.bg,fg:state.fg,animEnabled:animEn.checked,animDuration:parseInt(animDur.value,10)};' +
+        'document.location="pebblejs://close#"+encodeURIComponent(JSON.stringify(payload));' +
       '};' +
-      'render();' +
+      'render();renderAnim();' +
     '</script></body></html>';
 
   Pebble.openURL('data:text/html,' + encodeURIComponent(html));
@@ -76,10 +106,14 @@ Pebble.addEventListener('webviewclosed', function(e) {
     var data = JSON.parse(decodeURIComponent(e.response));
     localStorage.setItem('bg', data.bg);
     localStorage.setItem('fg', data.fg);
+    localStorage.setItem('animEnabled', data.animEnabled ? 'true' : 'false');
+    localStorage.setItem('animDuration', String(data.animDuration));
 
     Pebble.sendAppMessage({
       BackgroundColor: hexToInt(data.bg),
-      ForegroundColor: hexToInt(data.fg)
+      ForegroundColor: hexToInt(data.fg),
+      AnimEnabled: data.animEnabled ? 1 : 0,
+      AnimDuration: data.animDuration
     });
   } catch (err) {
     console.log('Config parse error: ' + err);

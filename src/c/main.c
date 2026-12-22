@@ -9,16 +9,15 @@
 #define GAP_Y         0
 #define CORNER_RADIUS 0 // Try 3 or 4 for softer blocks
 
-// Animation tuning
-#define ANIM_DURATION_MS 500
+// Persistent storage key (bumped for new struct layout)
+#define SETTINGS_KEY     2
 
-// Persistent storage key
-#define SETTINGS_KEY     1
-
-typedef struct ClaySettings {
+typedef struct WatchSettings {
   GColor BackgroundColor;
   GColor ForegroundColor;
-} ClaySettings;
+  bool AnimEnabled;
+  uint16_t AnimDuration;
+} WatchSettings;
 
 typedef struct BlockRect {
   int8_t x;
@@ -27,7 +26,7 @@ typedef struct BlockRect {
   int8_t h;
 } BlockRect;
 
-static ClaySettings s_settings;
+static WatchSettings s_settings;
 static Window *s_main_window;
 static Layer *s_canvas_layer;
 
@@ -40,7 +39,6 @@ static Animation *s_anim = NULL;
 static AnimationProgress s_anim_progress = ANIMATION_NORMALIZED_MAX;
 
 // Exact 2-rectangle negative space for each thickened 5x5 digit (in grid units)
-// Single-block digits (0 and 7) duplicate their block so they split/merge cleanly
 static const BlockRect DIGIT_BLOCKS[10][2] = {
   { { 2, 1, 1, 3 }, { 2, 1, 1, 3 } }, // 0
   { { 0, 0, 1, 5 }, { 4, 0, 1, 5 } }, // 1
@@ -61,6 +59,8 @@ static int lerp_int(int a, int b, int32_t t) {
 static void prv_default_settings(void) {
   s_settings.BackgroundColor = GColorBlack;
   s_settings.ForegroundColor = GColorWhite;
+  s_settings.AnimEnabled = true;
+  s_settings.AnimDuration = 500;
 }
 
 static void prv_load_settings(void) {
@@ -87,6 +87,19 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   Tuple *fg_color_t = dict_find(iter, MESSAGE_KEY_ForegroundColor);
   if (fg_color_t) {
     s_settings.ForegroundColor = GColorFromHEX(fg_color_t->value->int32);
+  }
+
+  Tuple *anim_en_t = dict_find(iter, MESSAGE_KEY_AnimEnabled);
+  if (anim_en_t) {
+    s_settings.AnimEnabled = (anim_en_t->value->int32 != 0);
+  }
+
+  Tuple *anim_dur_t = dict_find(iter, MESSAGE_KEY_AnimDuration);
+  if (anim_dur_t) {
+    int32_t dur = anim_dur_t->value->int32;
+    if (dur < 50) dur = 50;
+    if (dur > 2000) dur = 2000;
+    s_settings.AnimDuration = (uint16_t)dur;
   }
 
   prv_save_settings();
@@ -126,8 +139,8 @@ static void start_morph_animation(void) {
 
   s_anim_progress = 0;
   s_anim = animation_create();
-  animation_set_duration(s_anim, ANIM_DURATION_MS);
-  animation_set_curve(s_anim, AnimationCurveEaseInOut);
+  animation_set_duration(s_anim, s_settings.AnimDuration);
+  animation_set_curve(s_anim, AnimationCurveLinear);
   animation_set_implementation(s_anim, &s_anim_impl);
   animation_set_handlers(s_anim, (AnimationHandlers) {
     .stopped = anim_stopped
@@ -232,7 +245,17 @@ static void update_time(struct tm *tick_time) {
   }
 
   if (changed) {
-    start_morph_animation();
+    if (s_settings.AnimEnabled) {
+      start_morph_animation();
+    } else {
+      for (int i = 0; i < 4; i++) {
+        s_prev_digits[i] = s_curr_digits[i];
+      }
+      s_anim_progress = ANIMATION_NORMALIZED_MAX;
+      if (s_canvas_layer) {
+        layer_mark_dirty(s_canvas_layer);
+      }
+    }
   }
 }
 
